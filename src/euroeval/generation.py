@@ -90,13 +90,12 @@ def _compute_final_scores(
             )
             return {bpc_metric.name: float("inf"), "failed_instances": failed_instances}
     else:
-        # Filter failed instances to only genuine scoring failures
+        # Preserve all genuine parse/extraction failures without dropping those whose
+        # deterministic fallback label happens to match gold.
         failed_instances = [
             failed_instance
             for failed_instance in failed_instances
-            if (idx := failed_instance["sample_index"]) < len(ground_truth)
-            and idx < len(all_predicted_labels)
-            and not _labels_match(all_predicted_labels[idx], ground_truth[idx])
+            if 0 <= failed_instance["sample_index"] < len(ground_truth)
         ]
         metrics_scores = model.compute_metrics(
             model_outputs_and_labels=(all_preds, ground_truth),
