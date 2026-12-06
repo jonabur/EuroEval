@@ -3,6 +3,7 @@
 import collections.abc as c
 import json
 import logging
+import re
 import typing as t
 
 from ..logging_utils import log_once
@@ -55,6 +56,34 @@ class ToolCallingAccuracy(Metric):
             return None
         else:
             return sum(results) / len(results)
+
+
+_BFCL_PUNCT_RE = re.compile(r"[,\./\-_\*\^]")
+
+
+def _standardize_bfcl_string(value: str) -> str:
+    """Normalize string values following BFCL AST matching semantics."""
+    return _BFCL_PUNCT_RE.sub("", value.strip().lower().replace(" ", ""))
+
+
+def _values_equal(predicted: t.Any, expected: t.Any) -> bool:
+    """Compare a predicted argument value against one accepted BFCL alternative."""
+    if isinstance(predicted, bool) != isinstance(expected, bool):
+        return False
+    if isinstance(predicted, str) and isinstance(expected, str):
+        if expected == "":
+            return predicted == ""
+        return _standardize_bfcl_string(predicted) == _standardize_bfcl_string(expected)
+    if isinstance(predicted, list) and isinstance(expected, list):
+        return len(predicted) == len(expected) and all(
+            _values_equal(p_item, e_item)
+            for p_item, e_item in zip(predicted, expected)
+        )
+    if isinstance(predicted, dict) and isinstance(expected, dict):
+        return set(predicted.keys()) == set(expected.keys()) and all(
+            _values_equal(predicted[k], expected[k]) for k in expected
+        )
+    return bool(predicted == expected)
 
 
 def _evaluate_function_toolcall_response(
@@ -153,18 +182,20 @@ def _evaluate_function_toolcall_response(
             parameters.get("required", None) if isinstance(parameters, dict) else None
         )
 
+        # Reject invented or unexpected arguments absent from the reference schema
+        if any(key not in ref_args for key in pred_args):
+            return False
+
         for key, values in ref_args.items():
-            # we only care about required arguments
-            if required_args and key not in required_args:
-                continue
             # BFCL lists "" among the expected values of an optional argument that
             # may be left out
             if key not in pred_args:
                 if "" in values and key not in (required_args or []):
                     continue
                 return False
-            # every predicted argument should be in the list of expected values
-            if pred_args[key] not in values:
+            # Validate every supplied argument (required or optional) against accepted
+            # BFCL alternatives using BFCL string normalization
+            if not any(_values_equal(pred_args[key], expected) for expected in values):
                 return False
     return True
 
