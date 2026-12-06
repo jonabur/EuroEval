@@ -2,6 +2,8 @@
 
 import numpy as np
 
+from euroeval.languages import FAROESE
+from euroeval.prompt_templates.reading_comprehension import RC_TEMPLATES
 from euroeval.task_group_utils.question_answering import (
     _answer_text_from_offsets,
     find_valid_answers,
@@ -73,3 +75,14 @@ class TestFindValidAnswersRobbertOffsets:
         texts = {answer["text"] for answer in answers}
         assert "Amsterdam" in texts
         assert "msterdam" not in texts
+
+
+def test_faroese_rc_prompts_do_not_impose_three_word_limit() -> None:
+    """Faroese QA prompts must not contradict multi-word extractive gold answers."""
+    cfg = RC_TEMPLATES[FAROESE]
+    for prompt in (cfg.default_prompt_template, cfg.default_instruction_prompt):
+        lower = prompt.lower()
+        assert "trimum" not in lower
+        assert "3" not in lower
+        assert "{text}" in prompt
+        assert "{question}" in prompt
