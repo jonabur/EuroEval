@@ -284,3 +284,35 @@ class TestEeeUtils:
         assert "max_score" not in speed_config
 
         results_path.unlink(missing_ok=True)
+
+    def test_lower_is_better_for_hallucination_rate_and_bpc(self) -> None:
+        """Hallucination rate and BPC serialize lower_is_better=True."""
+        for metric_key in ("test_hallucination_rate", "test_bpc"):
+            res = BenchmarkResult(
+                dataset="ragtruth-fo",
+                model="test-model",
+                generative=True,
+                generative_type="instruction_tuned",
+                few_shot=False,
+                validation_split=True,
+                num_model_parameters=1,
+                max_sequence_length=1024,
+                vocabulary_size=100,
+                merge=False,
+                languages=["fo"],
+                task="hallucination",
+                results={
+                    "total": {
+                        metric_key: 1.5,
+                        f"{metric_key}_se": 0.2,
+                        "num_failed_instances": 0.0,
+                    },
+                    "raw": [{metric_key: 1.5}],
+                },
+            )
+            eee = res.to_eee_dict()
+            by_name = {
+                er["evaluation_name"]: er
+                for er in eee["evaluation_results"]  # ty: ignore[misc]
+            }
+            assert by_name[metric_key]["metric_config"]["lower_is_better"] is True

@@ -178,3 +178,27 @@ def test_single_sample_generation_preserves_predictions_and_progress(
         call.kwargs["model_output"].sequences == ["positive"]
         for call in model.extract_labels_from_generation.call_args_list
     )
+
+
+def test_compute_final_scores_preserves_fallback_matching_failed_instances() -> None:
+    """Extraction failures remain reported even when fallback labels match gold."""
+    model = MagicMock()
+    model.compute_metrics.return_value = {"mcc": 0.0}
+    bc = _make_benchmark_config(use_bits_per_character=False)
+
+    result = generation._compute_final_scores(
+        benchmark_config=bc,
+        dataset=Dataset.from_dict({"text": ["a", "b"]}),
+        dataset_config=MagicMock(),
+        model=model,
+        all_bpc_scores=[],
+        all_preds=["positivt", "positivt"],
+        all_predicted_labels=["positive", "positive"],
+        ground_truth=["positive", "negative"],
+        failed_instances=[
+            {"sample_index": 0, "error": "No candidate label found in model output"},
+            {"sample_index": 1, "error": "No candidate label found in model output"},
+        ],
+    )
+
+    assert [f["sample_index"] for f in result["failed_instances"]] == [0, 1]

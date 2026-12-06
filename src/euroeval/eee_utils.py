@@ -269,12 +269,13 @@ def benchmark_result_to_eee_dict(result: "BenchmarkResult") -> dict:
             score_details["uncertainty"] = uncertainty
 
         is_speed_metric = "speed" in metric_name
-        metric_config: dict = {"lower_is_better": False}
+        base_metric_name = metric_name.removeprefix("test_")
+        metric_config: dict = {
+            "lower_is_better": base_metric_name in {"hallucination_rate", "bpc"}
+        }
         if not is_speed_metric:
             metric_config["score_type"] = "continuous"
-            metric_config["min_score"] = (
-                -100 if metric_name.removeprefix("test_") == "mcc" else 0
-            )
+            metric_config["min_score"] = -100 if base_metric_name == "mcc" else 0
             metric_config["max_score"] = 100
 
         evaluation_results.append(
