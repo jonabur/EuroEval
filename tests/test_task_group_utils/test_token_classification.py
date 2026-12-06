@@ -2,10 +2,14 @@
 
 import json
 
+from euroeval.data_models import DatasetConfig, GenerativeModelOutput
+from euroeval.languages import FAROESE
 from euroeval.task_group_utils.token_classification import (
+    extract_labels_from_generation,
     serialise_ner_tags,
     serialised_ner_content_length,
 )
+from euroeval.tasks import NER
 
 
 class TestSerialiseNerTags:
@@ -80,3 +84,78 @@ class TestSerialisedNerContentLength:
             prompt_label_mapping=self.prompt_label_mapping,
         )
         assert serialised_ner_content_length(serialised) == 0
+
+
+class TestExtractLabelsFromGeneration:
+    """Tests for contiguous token-span alignment in `extract_labels_from_generation`."""
+
+    dataset_config = DatasetConfig(
+        name="synthetic-ner-fo",
+        task=NER,
+        languages=[FAROESE],
+        labels=["o", "b-per", "i-per", "b-org", "i-org"],
+        prompt_label_mapping={
+            "b-per": "person",
+            "i-per": "person",
+            "b-org": "org",
+            "i-org": "org",
+        },
+    )
+
+    def test_does_not_match_substrings_of_longer_tokens(self) -> None:
+        """Entity 'Ann' must not tag 'Annabelle'."""
+        tokens = ["Ann", "met", "Annabelle"]
+        out = GenerativeModelOutput(sequences=[json.dumps({"person": ["Ann"]})])
+        preds = extract_labels_from_generation(
+            input_batch={"tokens": [tokens]},
+            model_output=out,
+            dataset_config=self.dataset_config,
+        )
+        assert preds == [["b-per", "o", "o"]]
+
+    def test_requires_contiguous_multiword_span(self) -> None:
+        """Entity 'North Bank' must not tag an earlier isolated 'North'."""
+        tokens = ["North", "of", "the", "North", "Bank"]
+        out = GenerativeModelOutput(sequences=[json.dumps({"org": ["North Bank"]})])
+        preds = extract_labels_from_generation(
+            input_batch={"tokens": [tokens]},
+            model_output=out,
+            dataset_config=self.dataset_config,
+        )
+        assert preds == [["o", "o", "o", "b-org", "i-org"]]
+
+    def test_matches_single_and_repeated_occurrences_sequentially(self) -> None:
+        """One listed mention tags one occurrence; two mentions tag both."""
+        tokens = ["Ann", "greeted", "Ann"]
+        one = extract_labels_from_generation(
+            input_batch={"tokens": [tokens]},
+            model_output=GenerativeModelOutput(
+                sequences=[json.dumps({"person": ["Ann"]})]
+            ),
+            dataset_config=self.dataset_config,
+        )
+        two = extract_labels_from_generation(
+            input_batch={"tokens": [tokens]},
+            model_output=GenerativeModelOutput(
+                sequences=[json.dumps({"person": ["Ann", "Ann"]})]
+            ),
+            dataset_config=self.dataset_config,
+        )
+        assert one == [["b-per", "o", "o"]]
+        assert two == [["b-per", "o", "b-per"]]
+
+    def test_roundtrip_adjacent_same_type_entities(self) -> None:
+        """Serialising and re-parsing adjacent entities preserves BIO boundaries."""
+        tokens = ["Ann", "Bob", "visited", "North", "Bank"]
+        gold = ["b-per", "b-per", "o", "b-org", "i-org"]
+        serialised = serialise_ner_tags(
+            tokens=tokens,
+            labels=gold,
+            prompt_label_mapping=self.dataset_config.prompt_label_mapping,
+        )
+        preds = extract_labels_from_generation(
+            input_batch={"tokens": [tokens]},
+            model_output=GenerativeModelOutput(sequences=[serialised]),
+            dataset_config=self.dataset_config,
+        )
+        assert preds == [gold]

@@ -3,6 +3,7 @@
 import collections.abc as c
 import json
 import logging
+import string
 import typing as t
 from copy import deepcopy
 
@@ -270,6 +271,65 @@ def _replace_ner_tags_with_misc_or_o(
                     predictions[i][j] = "o"
 
 
+def _find_contiguous_span(
+    sample_tokens: c.Sequence[str],
+    entity_words: c.Sequence[str],
+    occupied: c.Sequence[bool],
+    search_start: int,
+    matcher: t.Callable[[str, str], bool],
+) -> int | None:
+    """Find the first unoccupied contiguous token span matching `entity_words`."""
+    span_len = len(entity_words)
+    num_tokens = len(sample_tokens)
+    if span_len == 0 or span_len > num_tokens:
+        return None
+    max_start = num_tokens - span_len + 1
+    candidate_starts = list(range(min(search_start, max_start), max_start)) + list(
+        range(0, min(search_start, max_start))
+    )
+    for start in candidate_starts:
+        if any(occupied[start : start + span_len]):
+            continue
+        if all(
+            matcher(token, word)
+            for token, word in zip(
+                sample_tokens[start : start + span_len], entity_words
+            )
+        ):
+            return start
+    return None
+
+
+def _match_entity_span(
+    sample_tokens: c.Sequence[str],
+    entity_words: c.Sequence[str],
+    occupied: c.Sequence[bool],
+    search_start: int,
+) -> int | None:
+    """Align an entity mention to an unoccupied contiguous token span without substrings."""
+
+    def _strip_punct_equal(token: str, word: str) -> bool:
+        stripped_tok = token.strip(string.punctuation).lower()
+        stripped_word = word.strip(string.punctuation).lower()
+        return bool(stripped_word) and stripped_tok == stripped_word
+
+    for matcher in (
+        lambda tok, word: tok == word,
+        lambda tok, word: tok.lower() == word.lower(),
+        _strip_punct_equal,
+    ):
+        start = _find_contiguous_span(
+            sample_tokens=sample_tokens,
+            entity_words=entity_words,
+            occupied=occupied,
+            search_start=search_start,
+            matcher=matcher,
+        )
+        if start is not None:
+            return start
+    return None
+
+
 def extract_labels_from_generation(
     input_batch: dict[str, list],
     model_output: "GenerativeModelOutput",
@@ -299,6 +359,8 @@ def extract_labels_from_generation(
             )
             continue
 
+        sample_tokens = tokens[idx]
+        occupied = [False] * len(sample_tokens)
         prompt_label_mapping = dataset_config.prompt_label_mapping
         for prompt_tag_name, named_entities in prediction_dict.items():
             if not isinstance(named_entities, list):
@@ -331,18 +393,26 @@ def extract_labels_from_generation(
                 )
                 continue
 
-            named_entities = [str(named_entity) for named_entity in named_entities]
+            search_start = 0
             for named_entity in named_entities:
-                for ne_idx, named_entity_word in enumerate(named_entity.split()):
-                    for token_idx, token in enumerate(tokens[idx]):
-                        if named_entity_word in token:
-                            if ne_idx == 0:
-                                predicted_labels[idx][token_idx] = f"b-{tag_name}"
-                            elif (
-                                predicted_labels[idx][token_idx] == "o"
-                                and predicted_labels[idx][token_idx - 1][2:] == tag_name
-                            ):
-                                predicted_labels[idx][token_idx] = f"i-{tag_name}"
+                entity_words = named_entity.split()
+                if not entity_words:
+                    continue
+                span_start = _match_entity_span(
+                    sample_tokens=sample_tokens,
+                    entity_words=entity_words,
+                    occupied=occupied,
+                    search_start=search_start,
+                )
+                if span_start is None:
+                    continue
+                span_end = span_start + len(entity_words)
+                predicted_labels[idx][span_start] = f"b-{tag_name}"
+                for offset in range(1, len(entity_words)):
+                    predicted_labels[idx][span_start + offset] = f"i-{tag_name}"
+                for pos in range(span_start, span_end):
+                    occupied[pos] = True
+                search_start = span_end
     return predicted_labels
 
 
