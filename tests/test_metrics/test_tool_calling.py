@@ -108,3 +108,35 @@ def test_tool_calling_accuracy_uses_called_function_schema(
     )
 
     assert score == 0.0
+
+
+def test_tool_calling_accuracy_rejects_wrong_optional_and_invented_arguments(
+    benchmark_config: BenchmarkConfig, dataset_config: DatasetConfig
+) -> None:
+    """Supplied wrong optional values and invented parameters are rejected."""
+    schema = json.dumps(
+        [{"name": "search", "parameters": {"required": ["query"]}}]
+    )
+    dataset = Dataset.from_list([{"function": schema}] * 4)
+    reference = json.dumps(
+        [{"search": {"query": ["Faroe Islands"], "limit": ["", 10]}}]
+    )
+
+    score = tool_calling_accuracy(
+        predictions=[
+            # Valid: required arg + omitted optional arg
+            json.dumps({"tool_calls": [{"function": "search", "arguments": {"query": "Faroe Islands"}}]}),
+            # Valid: case-normalized string + valid optional arg
+            json.dumps({"tool_calls": [{"function": "search", "arguments": {"query": "faroe islands", "limit": 10}}]}),
+            # Invalid: wrong optional value when required list is nonempty
+            json.dumps({"tool_calls": [{"function": "search", "arguments": {"query": "Faroe Islands", "limit": 999}}]}),
+            # Invalid: invented argument absent from reference
+            json.dumps({"tool_calls": [{"function": "search", "arguments": {"query": "Faroe Islands", "bogus": True}}]}),
+        ],
+        references=[reference] * 4,
+        dataset=dataset,
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+    )
+
+    assert score == 0.5
