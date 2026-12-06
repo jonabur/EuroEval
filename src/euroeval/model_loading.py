@@ -83,6 +83,66 @@ def validate_bits_per_character_generative_type(
         )
 
 
+def validate_candidate_loglikelihood_backend(
+    model_config: "ModelConfig", benchmark_config: "BenchmarkConfig"
+) -> None:
+    """Validate that the model's backend supports candidate log-likelihood scoring.
+
+    Args:
+        model_config:
+            The model configuration.
+        benchmark_config:
+            The benchmark configuration.
+
+    Raises:
+        InvalidModel:
+            If candidate log-likelihood scoring is requested with an unsupported
+            backend.
+    """
+    if not benchmark_config.use_candidate_loglikelihood:
+        return
+
+    if model_config.inference_backend not in {
+        InferenceBackend.LITELLM,
+        InferenceBackend.VLLM,
+    }:
+        raise InvalidModel(
+            "Candidate log-likelihood scoring requires the LiteLLM or vLLM backend, "
+            f"but {model_config.inference_backend.value} was specified."
+        )
+
+
+def validate_candidate_loglikelihood_generative_type(
+    model: "BenchmarkModule", benchmark_config: "BenchmarkConfig"
+) -> None:
+    """Validate that the model's generative type supports candidate log-likelihood.
+
+    Args:
+        model:
+            The loaded model.
+        benchmark_config:
+            The benchmark configuration.
+
+    Raises:
+        InvalidModel:
+            If candidate log-likelihood scoring is requested for a non-base model.
+    """
+    if not benchmark_config.use_candidate_loglikelihood:
+        return
+
+    if model.generative_type != GenerativeType.BASE:
+        detected = (
+            model.generative_type.value
+            if model.generative_type is not None
+            else "unknown"
+        )
+        raise InvalidModel(
+            "Candidate log-likelihood scoring requires a base decoder model, but "
+            f"the model {model.model_config.model_id!r} was detected as "
+            f"{detected!r}."
+        )
+
+
 if t.TYPE_CHECKING:
     from .benchmark_modules import BenchmarkModule
     from .data_models import BenchmarkConfig, DatasetConfig, ModelConfig
@@ -153,8 +213,11 @@ def load_model(
                 f"inference backend {model_config.inference_backend!r}."
             )
 
-    # Validate BPC backend support before the (potentially expensive) load
+    # Validate scoring-mode backend support before the (potentially expensive) load
     validate_bits_per_character_backend(
+        model_config=model_config, benchmark_config=benchmark_config
+    )
+    validate_candidate_loglikelihood_backend(
         model_config=model_config, benchmark_config=benchmark_config
     )
 
@@ -179,6 +242,9 @@ def load_model(
     # The generative type is only known once the model's tokeniser is loaded, so this
     # check must run after instantiation.
     validate_bits_per_character_generative_type(
+        model=model, benchmark_config=benchmark_config
+    )
+    validate_candidate_loglikelihood_generative_type(
         model=model, benchmark_config=benchmark_config
     )
 

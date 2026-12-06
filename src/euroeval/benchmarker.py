@@ -17,6 +17,7 @@ from huggingface_hub import snapshot_download
 from torch.distributed import destroy_process_group
 
 from .benchmark_config_factory import build_benchmark_config
+from .candidate_loglikelihood import is_candidate_loglikelihood_task
 from .canary_evidence import (
     CANARY_RESULT_DATASET,
     CANARY_RESULT_TASK,
@@ -146,6 +147,7 @@ class Benchmarker:
         | None = None,
         generative_type: GenerativeType | None = None,
         use_bits_per_character: bool = False,
+        use_candidate_loglikelihood: bool = False,
         custom_datasets_file: Path | str = Path("custom_datasets.py"),
         debug: bool = False,
         run_with_cli: bool = False,
@@ -307,6 +309,7 @@ class Benchmarker:
             attention_backend=attention_backend,
             generative_type=generative_type,
             use_bits_per_character=use_bits_per_character,
+            use_candidate_loglikelihood=use_candidate_loglikelihood,
             custom_datasets_file=Path(custom_datasets_file),
             verbose=verbose,
             force=force,
@@ -354,6 +357,7 @@ class Benchmarker:
         gpu_memory_utilization: float | None = None,
         generative_type: GenerativeType | None = None,
         use_bits_per_character: bool | None = None,
+        use_candidate_loglikelihood: bool | None = None,
         attention_backend: t.Literal[
             *ATTENTION_BACKENDS  # ty: ignore[invalid-type-form]
         ]
@@ -569,6 +573,19 @@ class Benchmarker:
                 level=logging.INFO,
             )
 
+        is_cll = (
+            use_candidate_loglikelihood
+            if use_candidate_loglikelihood is not None
+            else self.benchmark_config_default_params.use_candidate_loglikelihood
+        )
+        if is_cll:
+            log_once(
+                "    ↳ Running with candidate log-likelihood scoring: classification "
+                "and multiple-choice datasets will be scored by exact continuation "
+                "log-likelihood over all candidate labels.",
+                level=logging.INFO,
+            )
+
         # Build benchmark config
         benchmark_config = self._build_benchmark_config(
             task=task,
@@ -594,6 +611,7 @@ class Benchmarker:
             gpu_memory_utilization=gpu_memory_utilization,
             generative_type=generative_type,
             use_bits_per_character=use_bits_per_character,
+            use_candidate_loglikelihood=use_candidate_loglikelihood,
             attention_backend=attention_backend,
             custom_datasets_file=custom_datasets_file,
             force=force,
@@ -1373,6 +1391,10 @@ class Benchmarker:
                     few_shot=few_shot,
                     validation_split=validation_split,
                     use_bits_per_character=benchmark_config.use_bits_per_character,
+                    use_candidate_loglikelihood=(
+                        benchmark_config.use_candidate_loglikelihood
+                        and is_candidate_loglikelihood_task(dataset_config)
+                    ),
                     release_date=model_config.release_date,
                     vllm_version=(
                         get_package_version("vllm")
@@ -1533,6 +1555,10 @@ class Benchmarker:
                 use_bits_per_character=_get_param(
                     "use_bits_per_character",
                     self.benchmark_config_default_params.use_bits_per_character,
+                ),
+                use_candidate_loglikelihood=_get_param(
+                    "use_candidate_loglikelihood",
+                    self.benchmark_config_default_params.use_candidate_loglikelihood,
                 ),
                 attention_backend=_get_param(
                     "attention_backend",

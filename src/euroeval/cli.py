@@ -214,6 +214,15 @@ from .languages import get_all_languages
     "Only supported for base decoder models with vLLM backend.",
 )
 @click.option(
+    "--use-candidate-loglikelihood",
+    is_flag=True,
+    default=False,
+    show_default=True,
+    help="Score classification and multiple-choice tasks for base decoder models by "
+    "computing the exact continuation log-likelihood of every candidate label instead "
+    "of free generation.",
+)
+@click.option(
     "--custom-datasets-file",
     type=click.Path(exists=False, dir_okay=False, path_type=Path),
     default="custom_datasets.py",
@@ -285,6 +294,7 @@ def benchmark(
     requires_safetensors: bool,
     generative_type: str | None,
     use_bits_per_character: bool,
+    use_candidate_loglikelihood: bool,
     custom_datasets_file: Path,
     download_only: bool,
     debug: bool,
@@ -321,6 +331,8 @@ def benchmark(
         requires_safetensors: Whether safetensors weights are required.
         generative_type (optional): Generative model type.
         use_bits_per_character: Whether to calculate bits-per-character scores.
+        use_candidate_loglikelihood: Whether to score classification candidates by
+            exact continuation log-likelihood for base decoder models.
         custom_datasets_file: Path to custom dataset definitions.
         download_only: Whether to download assets without evaluating.
         debug: Whether to enable debug output.
@@ -371,6 +383,7 @@ def benchmark(
         if generative_type
         else None,
         use_bits_per_character=use_bits_per_character,
+        use_candidate_loglikelihood=use_candidate_loglikelihood,
         custom_datasets_file=custom_datasets_file,
         debug=debug,
         run_with_cli=True,

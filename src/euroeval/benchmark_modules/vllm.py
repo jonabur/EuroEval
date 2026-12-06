@@ -120,6 +120,14 @@ if t.TYPE_CHECKING:
     from ..data_models import BenchmarkConfig, DatasetConfig, Task
 
 from ..bpc_scoring import compute_bpc_scores_for_vllm_outputs
+from ..candidate_loglikelihood import (
+    build_candidate_loglikelihood_output,
+    compute_continuation_loglikelihood,
+    extract_vllm_prompt_tokens_and_logprobs,
+    is_candidate_loglikelihood_task,
+    resolve_candidate_labels,
+    split_prompt_and_continuation,
+)
 
 # Mapping from HuggingFace architecture names that vLLM does not recognise to their
 # vLLM-compatible equivalents
@@ -649,6 +657,13 @@ class VLLMModel(HuggingFaceEncoderModel):
         Returns:
             The generated model outputs.
         """
+        if (
+            self.benchmark_config.use_candidate_loglikelihood
+            and self.generative_type == GenerativeType.BASE
+            and is_candidate_loglikelihood_task(self.dataset_config)
+        ):
+            return self._generate_candidate_loglikelihoods(prompts=inputs["text"])
+
         # Compute max_tokens based on model type
         max_tokens: int = (
             REASONING_MAX_TOKENS
@@ -721,6 +736,81 @@ class VLLMModel(HuggingFaceEncoderModel):
             return GenerativeModelOutput(sequences=completions, scores=scores)
         return GenerativeModelOutput(sequences=completions)
 
+    def _generate_candidate_loglikelihoods(
+        self, prompts: c.Sequence[str]
+    ) -> "GenerativeModelOutput":
+        """Score every candidate label by exact continuation log-likelihood via vLLM.
+
+        Args:
+            prompts:
+                Raw prompt strings for the classification batch.
+
+        Returns:
+            A ``GenerativeModelOutput`` with the argmax candidate in ``sequences``
+            and all candidates sorted by continuation log-likelihood in ``scores``.
+        """
+        candidates_per_prompt = resolve_candidate_labels(
+            prompts=prompts, dataset_config=self.dataset_config
+        )
+        unique_texts: list[str] = []
+        text_to_idx: dict[str, int] = {}
+        prompt_entries: list[tuple[int, list[tuple[str, int]]]] = []
+        for prompt, candidates in zip(prompts, candidates_per_prompt):
+            prefix, _ = split_prompt_and_continuation(prompt=prompt, candidate="")
+            if prefix not in text_to_idx:
+                text_to_idx[prefix] = len(unique_texts)
+                unique_texts.append(prefix)
+            prefix_idx = text_to_idx[prefix]
+
+            candidate_indices: list[tuple[str, int]] = []
+            for candidate in candidates:
+                _, full_text = split_prompt_and_continuation(
+                    prompt=prompt, candidate=candidate
+                )
+                if full_text not in text_to_idx:
+                    text_to_idx[full_text] = len(unique_texts)
+                    unique_texts.append(full_text)
+                candidate_indices.append((candidate, text_to_idx[full_text]))
+            prompt_entries.append((prefix_idx, candidate_indices))
+
+        sampling_params = SamplingParams(
+            max_tokens=1,
+            prompt_logprobs=1,
+            logprobs=None,
+            temperature=GENERATION_KWARGS["temperature"],
+            top_p=GENERATION_KWARGS["top_p"],
+            top_k=int(GENERATION_KWARGS["top_k"]),
+            repetition_penalty=GENERATION_KWARGS["repetition_penalty"],
+            stop=[],
+            structured_outputs=None,
+        )
+        _, raw_outputs = self._run_vllm_core(
+            {"text": unique_texts}, "text", sampling_params
+        )
+        scored_texts = [
+            extract_vllm_prompt_tokens_and_logprobs(raw_output)
+            for raw_output in raw_outputs
+        ]
+
+        candidate_scores_per_prompt: list[list[tuple[str, float]]] = []
+        for prefix_idx, candidate_indices in prompt_entries:
+            prefix_tokens, prefix_logprobs = scored_texts[prefix_idx]
+            prompt_scores: list[tuple[str, float]] = []
+            for candidate, full_idx in candidate_indices:
+                full_tokens, full_logprobs = scored_texts[full_idx]
+                ll = compute_continuation_loglikelihood(
+                    prefix_tokens=prefix_tokens,
+                    prefix_logprobs=prefix_logprobs,
+                    full_tokens=full_tokens,
+                    full_logprobs=full_logprobs,
+                )
+                prompt_scores.append((candidate, ll))
+            candidate_scores_per_prompt.append(prompt_scores)
+
+        return build_candidate_loglikelihood_output(
+            candidate_scores_per_prompt=candidate_scores_per_prompt
+        )
+
     def _run_vllm_core(
         self, inputs: dict, prompt_key: str, sampling_params: "SamplingParams"
     ) -> tuple[list[str], list]:
@@ -762,8 +852,12 @@ class VLLMModel(HuggingFaceEncoderModel):
                 "FULL_LOG=1 to see what the error was. Skipping this evaluation."
             )
 
-        # Set up structured outputs
-        structured_outputs = self._setup_structured_outputs(inputs)
+        # Set up structured outputs (disabled when only scoring prompt_logprobs)
+        structured_outputs = (
+            None
+            if sampling_params.prompt_logprobs is not None
+            else self._setup_structured_outputs(inputs)
+        )
 
         # Set up generation kwargs and sampling params
         generation_kwargs = self._setup_generation_kwargs()
@@ -1226,10 +1320,19 @@ class VLLMModel(HuggingFaceEncoderModel):
         Returns:
             The function used to extract the labels from the generated output.
         """
+        use_full_candidate_scores = (
+            self.benchmark_config.use_candidate_loglikelihood
+            and self.generative_type == GenerativeType.BASE
+            and is_candidate_loglikelihood_task(self.dataset_config)
+        )
         return _extract_labels_from_generation_helper(
             dataset_config=self.dataset_config,
             model_config=self.model_config,
-            first_label_token_mapping=self.buffer["first_label_token_mapping"],
+            first_label_token_mapping=(
+                True
+                if use_full_candidate_scores
+                else self.buffer["first_label_token_mapping"]
+            ),
         )
 
     @property
@@ -1388,6 +1491,7 @@ class VLLMModel(HuggingFaceEncoderModel):
                         TaskGroup.SEQUENCE_CLASSIFICATION,
                         TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION,
                     }
+                    and not self.benchmark_config.use_candidate_loglikelihood
                 )
                 else None
             ),

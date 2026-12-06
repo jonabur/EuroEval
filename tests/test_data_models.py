@@ -175,6 +175,7 @@ class TestBenchmarkResult:
                     task="task",
                     results=dict(),
                     use_bits_per_character=False,
+                    use_candidate_loglikelihood=False,
                 ),
             ),
             (
@@ -204,6 +205,7 @@ class TestBenchmarkResult:
                     task="task",
                     results=dict(),
                     use_bits_per_character=False,
+                    use_candidate_loglikelihood=False,
                 ),
             ),
             (
@@ -233,6 +235,7 @@ class TestBenchmarkResult:
                     task="task",
                     results=dict(),
                     use_bits_per_character=False,
+                    use_candidate_loglikelihood=False,
                 ),
             ),
             (
@@ -261,6 +264,7 @@ class TestBenchmarkResult:
                     task="task",
                     results=dict(),
                     use_bits_per_character=False,
+                    use_candidate_loglikelihood=False,
                 ),
             ),
         ],
