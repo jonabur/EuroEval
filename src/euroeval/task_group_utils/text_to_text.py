@@ -131,4 +131,7 @@ def extract_labels_from_generation(
     Returns:
         The predicted labels extracted from the model output sequences.
     """
-    return model_output.sequences
+    return [
+        sequence.strip() if isinstance(sequence, str) else sequence
+        for sequence in model_output.sequences
+    ]

@@ -789,7 +789,7 @@ class LiteLLMModel(BenchmarkModule):
                 generation_output = generated_message.content or ""
                 generation_output = generation_output.strip()
             elif isinstance(model_response_choices, litellm.litellm.TextChoices):
-                generation_output = model_response_choices.text or ""
+                generation_output = (model_response_choices.text or "").strip()
             else:
                 raise InvalidBenchmark(
                     "The model response choices must be of type Choices or "
