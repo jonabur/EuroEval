@@ -3,6 +3,7 @@
 import collections.abc as c
 import typing as t
 
+from .candidate_loglikelihood import is_candidate_loglikelihood_task
 from .data_models import BenchmarkResult
 from .enums import ShotMode
 from .shot_modes import coerce_shot_mode
@@ -81,6 +82,11 @@ def get_record(
     requested_mode = coerce_shot_mode(
         requested_mode=(benchmark_config.few_shot if shot_mode is None else shot_mode)
     )
+    expected_cll = bool(
+        benchmark_config.use_candidate_loglikelihood
+        and is_candidate_loglikelihood_task(dataset_config)
+    )
+    expected_bpc = bool(benchmark_config.use_bits_per_character)
     for record in benchmark_results:
         model_id_components = split_model_id(model_id=record.model)
         same_model = (
@@ -90,6 +96,8 @@ def get_record(
         )
         same_dataset = record.dataset == dataset_config.name
         same_split = record.validation_split != benchmark_config.evaluate_test_split
+        same_bpc = bool(record.use_bits_per_character) == expected_bpc
+        same_cll = bool(record.use_candidate_loglikelihood) == expected_cll
         same_shot_mode = (
             not record.generative
             or requested_mode is ShotMode.AUTO
@@ -99,6 +107,13 @@ def get_record(
                 and record.few_shot in (False, None)
             )
         )
-        if same_model and same_dataset and same_split and same_shot_mode:
+        if (
+            same_model
+            and same_dataset
+            and same_split
+            and same_shot_mode
+            and same_bpc
+            and same_cll
+        ):
             return record
     return None

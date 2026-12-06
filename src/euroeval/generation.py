@@ -9,6 +9,7 @@ from pathlib import Path
 from datasets import Dataset, concatenate_datasets
 from tqdm.auto import tqdm
 
+from .candidate_loglikelihood import is_candidate_loglikelihood_task
 from .enums import BatchingPreference, TaskGroup
 from .exceptions import InvalidBenchmark, InvalidModel
 from .logging_utils import get_pbar, log, log_once
@@ -452,9 +453,17 @@ def generate(
         model_cache_dir = Path.cwd()
     else:
         model_cache_dir = Path(model_config.model_cache_dir)
-    # Namespace the cache by BPC flag so different scoring methods do not collide.
-    # MCF runs use the legacy unsuffixed cache path for backward compatibility.
-    cache_suffix = "-bpc" if benchmark_config.use_bits_per_character else ""
+    # Namespace the cache by scoring mode so different scoring methods do not collide.
+    # Standard runs use the legacy unsuffixed cache path for backward compatibility.
+    if benchmark_config.use_bits_per_character:
+        cache_suffix = "-bpc"
+    elif (
+        benchmark_config.use_candidate_loglikelihood
+        and is_candidate_loglikelihood_task(dataset_config)
+    ):
+        cache_suffix = "-cll"
+    else:
+        cache_suffix = ""
     if hasattr(sys, "_called_from_test"):
         cache_name = (
             f"{dataset_config.name.replace('::', '--')}{cache_suffix}"

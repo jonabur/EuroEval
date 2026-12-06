@@ -144,6 +144,7 @@ class BenchmarkResult(pydantic.BaseModel):
     few_shot: bool | None
     validation_split: bool | None
     use_bits_per_character: bool | None = None
+    use_candidate_loglikelihood: bool | None = None
     euroeval_version: str | None = get_package_version("euroeval")
     transformers_version: str | None = get_package_version("transformers")
     torch_version: str | None = get_package_version("torch")
@@ -274,6 +275,8 @@ class BenchmarkResult(pydantic.BaseModel):
             config["validation_split"] = val_matches is not None
         if "use_bits_per_character" not in config:
             config["use_bits_per_character"] = False
+        if "use_candidate_loglikelihood" not in config:
+            config["use_candidate_loglikelihood"] = False
 
         # Backwards compatibility
         if "dataset_languages" in config:
@@ -1262,6 +1265,10 @@ class BenchmarkConfig:
             Whether to compute bits-per-character (BPC) on the ground-truth answer.
             For multiple-choice tasks, treats benchmark as text-to-text with bare
             question → full answer text. Only supported for base decoder models.
+        use_candidate_loglikelihood:
+            Whether to score classification and multiple-choice tasks for base
+            decoder models by computing the exact continuation log-likelihood of
+            every candidate label instead of free generation.
     """
 
     datasets: c.Sequence[DatasetConfig]
@@ -1298,10 +1305,16 @@ class BenchmarkConfig:
     vocabulary_size: int | None
     num_parameters: int | None
     use_bits_per_character: bool = False
+    use_candidate_loglikelihood: bool = False
     served_model: str | None = None
 
     def __post_init__(self) -> None:
         """Post-initialisation checks."""
+        if self.use_bits_per_character and self.use_candidate_loglikelihood:
+            raise InvalidBenchmark(
+                "`use_bits_per_character` and `use_candidate_loglikelihood` cannot "
+                "both be enabled at the same time."
+            )
         # Set dummy API key if it has not been set and we're benchmarking a model on an
         # inference API
         if self.api_key is None and self.api_base is not None:
@@ -1360,6 +1373,7 @@ class BenchmarkConfigParams(pydantic.BaseModel):
     vocabulary_size: int | None
     num_parameters: int | None
     use_bits_per_character: bool = False
+    use_candidate_loglikelihood: bool = False
     served_model: str | None = None
 
 

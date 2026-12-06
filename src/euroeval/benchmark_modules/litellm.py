@@ -34,6 +34,14 @@ from pydantic import ValidationError, conlist, create_model
 from tqdm.asyncio import tqdm as tqdm_async
 
 from ..async_utils import add_semaphore_and_catch_exception, safe_run
+from ..candidate_loglikelihood import (
+    build_candidate_loglikelihood_output,
+    compute_continuation_loglikelihood,
+    extract_prompt_tokens_and_logprobs,
+    is_candidate_loglikelihood_task,
+    resolve_candidate_labels,
+    split_prompt_and_continuation,
+)
 from ..constants import (
     CLASSIFICATION_OUTPUT_KEY,
     JSON_STRIP_CHARACTERS,
@@ -1843,6 +1851,20 @@ class LiteLLMModel(BenchmarkModule):
             log_metadata=self.log_metadata,
         )
 
+        if (
+            self.benchmark_config.use_candidate_loglikelihood
+            and self.generative_type == GenerativeType.BASE
+            and is_candidate_loglikelihood_task(self.dataset_config)
+        ):
+            if not all(isinstance(inp, str) for inp in model_inputs):
+                raise InvalidBenchmark(
+                    "Candidate log-likelihood scoring requires string prompts for "
+                    "base decoder models."
+                )
+            return self._generate_candidate_loglikelihoods(
+                prompts=[inp for inp in model_inputs if isinstance(inp, str)]
+            )
+
         all_responses: dict[int, "ModelResponse"] = {}
         inputs_to_run: c.Sequence[
             tuple[int, c.Sequence[litellm.AllMessageValues] | str]
@@ -1957,6 +1979,172 @@ class LiteLLMModel(BenchmarkModule):
             )
 
         return model_output
+
+    def _generate_candidate_loglikelihoods(
+        self, prompts: c.Sequence[str]
+    ) -> GenerativeModelOutput:
+        """Score every candidate label by exact continuation log-likelihood.
+
+        Uses ``/v1/completions`` with ``echo=True``, ``logprobs=1``, and
+        ``max_tokens=0`` (falling back to ``max_tokens=1`` if the endpoint rejects
+        ``max_tokens=0``).
+
+        Args:
+            prompts:
+                Raw prompt strings for the classification batch.
+
+        Returns:
+            A ``GenerativeModelOutput`` with the argmax candidate in ``sequences``
+            and all candidates sorted by continuation log-likelihood in ``scores``.
+
+        Raises:
+            InvalidBenchmark:
+                If the completions endpoint fails or does not return echo logprobs.
+        """
+        self.buffer["first_label_token_mapping"] = True
+        candidates_per_prompt = resolve_candidate_labels(
+            prompts=prompts, dataset_config=self.dataset_config
+        )
+
+        # Deduplicate prefix and prompt+candidate texts across the batch.
+        unique_texts: list[str] = []
+        text_to_idx: dict[str, int] = {}
+        prompt_entries: list[tuple[int, list[tuple[str, int]]]] = []
+        for prompt, candidates in zip(prompts, candidates_per_prompt):
+            prefix, _ = split_prompt_and_continuation(prompt=prompt, candidate="")
+            if prefix not in text_to_idx:
+                text_to_idx[prefix] = len(unique_texts)
+                unique_texts.append(prefix)
+            prefix_idx = text_to_idx[prefix]
+
+            candidate_indices: list[tuple[str, int]] = []
+            for candidate in candidates:
+                _, full_text = split_prompt_and_continuation(
+                    prompt=prompt, candidate=candidate
+                )
+                if full_text not in text_to_idx:
+                    text_to_idx[full_text] = len(unique_texts)
+                    unique_texts.append(full_text)
+                candidate_indices.append((candidate, text_to_idx[full_text]))
+            prompt_entries.append((prefix_idx, candidate_indices))
+
+        generation_kwargs: dict[str, t.Any] = dict(
+            max_tokens=0,
+            echo=True,
+            logprobs=1,
+            temperature=0.0,
+            seed=4242,
+            api_key=self.benchmark_config.api_key,
+            api_base=self.benchmark_config.api_base,
+            api_version=self.benchmark_config.api_version,
+            max_retries=3,
+        )
+
+        all_responses: dict[int, t.Any] = {}
+        inputs_to_run: list[tuple[int, str]] = list(enumerate(unique_texts))
+        for attempt in range(num_attempts := 10):
+            if not inputs_to_run:
+                break
+
+            batch_indices, batch_inputs = zip(*inputs_to_run)
+            successes, failures = safe_run(
+                self._generate_async(
+                    model_id=self.model_config.model_id,
+                    inputs=list(batch_inputs),
+                    max_concurrent_calls=self.buffer["max_concurrent_calls"],
+                    **generation_kwargs,
+                )
+            )
+            for idx, response in successes:
+                all_responses[batch_indices[idx]] = response
+
+            if not failures:
+                inputs_to_run = []
+                break
+
+            inputs_to_run = [
+                (batch_indices[idx], unique_texts[batch_indices[idx]])
+                for idx, _ in failures
+            ]
+            first_error = failures[0][1]
+            first_error_msg = str(first_error).lower()
+            log(
+                f"Candidate log-likelihood attempt {attempt + 1:,}/{num_attempts:,}: "
+                f"retrying {len(inputs_to_run):,} failed request(s). "
+                f"First error: {first_error}.",
+                level=logging.DEBUG,
+            )
+
+            # Fallback to max_tokens=1 if the endpoint rejects max_tokens=0.
+            if (
+                generation_kwargs.get("max_tokens") == 0
+                and isinstance(first_error, (BadRequestError, UnsupportedParamsError))
+                and "max_tokens" in first_error_msg
+            ):
+                generation_kwargs["max_tokens"] = 1
+                continue
+
+            if (
+                "seed" in generation_kwargs
+                and isinstance(first_error, (BadRequestError, UnsupportedParamsError))
+                and "seed" in first_error_msg
+            ):
+                generation_kwargs.pop("seed", None)
+                continue
+
+            if isinstance(first_error, (BadRequestError, UnsupportedParamsError)) and (
+                "echo" in first_error_msg or "logprobs" in first_error_msg
+            ):
+                raise InvalidBenchmark(
+                    "The inference endpoint rejected echo logprobs required for "
+                    f"candidate log-likelihood scoring: {first_error}"
+                ) from first_error
+
+            if (
+                any(isinstance(error, RateLimitError) for _, error in failures)
+                and self.buffer["max_concurrent_calls"] > 1
+            ):
+                self.buffer["max_concurrent_calls"] = max(
+                    1, self.buffer["max_concurrent_calls"] // 2
+                )
+                sleep(1)
+                continue
+
+            sleep(min(2**attempt, 10))
+        else:
+            raise InvalidBenchmark(
+                "Failed to score candidate log-likelihoods after "
+                f"{num_attempts:,} attempts."
+            )
+
+        max_gen = int(generation_kwargs.get("max_tokens", 0))
+        scored_texts: list[tuple[list[str], list[float | None]]] = [
+            extract_prompt_tokens_and_logprobs(
+                response=all_responses[idx],
+                expected_text_len=len(text),
+                max_generated_tokens=max_gen,
+            )
+            for idx, text in enumerate(unique_texts)
+        ]
+
+        candidate_scores_per_prompt: list[list[tuple[str, float]]] = []
+        for prefix_idx, candidate_indices in prompt_entries:
+            prefix_tokens, prefix_logprobs = scored_texts[prefix_idx]
+            prompt_scores: list[tuple[str, float]] = []
+            for candidate, full_idx in candidate_indices:
+                full_tokens, full_logprobs = scored_texts[full_idx]
+                ll = compute_continuation_loglikelihood(
+                    prefix_tokens=prefix_tokens,
+                    prefix_logprobs=prefix_logprobs,
+                    full_tokens=full_tokens,
+                    full_logprobs=full_logprobs,
+                )
+                prompt_scores.append((candidate, ll))
+            candidate_scores_per_prompt.append(prompt_scores)
+
+        return build_candidate_loglikelihood_output(
+            candidate_scores_per_prompt=candidate_scores_per_prompt
+        )
 
     def get_generation_kwargs(self, dataset_config: DatasetConfig) -> dict[str, t.Any]:
         """Get the generation arguments for the model.
@@ -2574,6 +2762,7 @@ class LiteLLMModel(BenchmarkModule):
                         TaskGroup.SEQUENCE_CLASSIFICATION,
                         TaskGroup.MULTIPLE_CHOICE_CLASSIFICATION,
                     }
+                    and not self.benchmark_config.use_candidate_loglikelihood
                 )
                 else None
             ),

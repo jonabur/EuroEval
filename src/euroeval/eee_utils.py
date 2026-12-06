@@ -127,6 +127,9 @@ def benchmark_result_from_eee_dict(config: dict) -> "BenchmarkResult":
         use_bits_per_character=parse_optional_bool(
             eval_lib_additional.get("use_bits_per_character")
         ),
+        use_candidate_loglikelihood=parse_optional_bool(
+            eval_lib_additional.get("use_candidate_loglikelihood")
+        ),
         euroeval_version=parse_optional_str(
             None
             if eval_library.get("version") == "unknown"
@@ -335,6 +338,11 @@ def benchmark_result_to_eee_dict(result: "BenchmarkResult") -> dict:
         "use_bits_per_character": str(result.use_bits_per_character).lower()
         if result.use_bits_per_character is not None
         else None,
+        "use_candidate_loglikelihood": (
+            str(result.use_candidate_loglikelihood).lower()
+            if result.use_candidate_loglikelihood is not None
+            else None
+        ),
         "transformers_version": result.transformers_version or None,
         "torch_version": result.torch_version or None,
         "vllm_version": result.vllm_version or None,

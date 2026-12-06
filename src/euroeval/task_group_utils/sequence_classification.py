@@ -297,11 +297,18 @@ def _get_closest_logprobs_label_for_sample(
                     if generated_label == first_label_token_mapping[candidate_label]
                 }
             else:
+                stripped_label = generated_label.strip()
                 candidate_output_labels = {
                     candidate_label
                     for candidate_label in sample_candidate_labels
-                    if candidate_label.startswith(generated_label.strip())
+                    if candidate_label.lower() == stripped_label
                 }
+                if not candidate_output_labels:
+                    candidate_output_labels = {
+                        candidate_label
+                        for candidate_label in sample_candidate_labels
+                        if candidate_label.startswith(stripped_label)
+                    }
 
             # If we can uniquely determine the output label, return it.
             if len(candidate_output_labels) == 1:

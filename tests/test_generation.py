@@ -58,17 +58,21 @@ class TestBPCacheNamespace:
         assert mock_cache.call_args.kwargs["cache_name"] == expected_cache_name
 
 
-def _make_benchmark_config(use_bits_per_character: bool) -> MagicMock:
+def _make_benchmark_config(
+    use_bits_per_character: bool, use_candidate_loglikelihood: bool = False
+) -> MagicMock:
     """Build a minimal BenchmarkConfig stand-in.
 
     Args:
         use_bits_per_character: Whether to use BPC scoring to flag on the config.
+        use_candidate_loglikelihood: Whether to enable candidate log-likelihood scoring.
 
     Returns:
         A MagicMock with `scoring_method`, `debug`, and `progress_bar` set.
     """
     bc = MagicMock()
     bc.use_bits_per_character = use_bits_per_character
+    bc.use_candidate_loglikelihood = use_candidate_loglikelihood
     bc.debug = False
     bc.progress_bar = False
     return bc
