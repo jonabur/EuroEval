@@ -4,6 +4,7 @@ import json
 
 from euroeval.data_models import DatasetConfig, GenerativeModelOutput
 from euroeval.languages import FAROESE
+from euroeval.prompt_templates.named_entity_recognition import NER_TEMPLATES
 from euroeval.task_group_utils.token_classification import (
     extract_labels_from_generation,
     serialise_ner_tags,
@@ -159,3 +160,14 @@ class TestExtractLabelsFromGeneration:
             dataset_config=self.dataset_config,
         )
         assert preds == [gold]
+
+
+def test_faroese_ner_instruction_prompt_is_faroese_not_icelandic() -> None:
+    """Faroese NER instruction prompt must not contain Icelandic text or letters."""
+    prompt = NER_TEMPLATES[FAROESE].default_instruction_prompt
+    assert "þ" not in prompt.lower()
+    assert "ö" not in prompt.lower()
+    assert "Greindu" not in prompt
+    assert "setningunni" not in prompt
+    assert "{text}" in prompt
+    assert "{labels_str}" in prompt
