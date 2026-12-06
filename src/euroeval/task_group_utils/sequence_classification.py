@@ -150,20 +150,23 @@ def extract_labels_from_generation(
     else:
         sample_candidate_labels = [default_labels] * len(input_batch["prompt"])
 
+    logprob_labels: list[str | None] | None = None
     if model_output.scores is not None:
         if first_label_token_mapping is False:
             raise InvalidBenchmark(
                 "The model outputted logprobs, but the first label token mapping is "
                 "not provided, which is not supported."
             )
-        labels = get_closest_logprobs_labels(
-            generation_logprobs=model_output.scores,
-            first_label_token_mapping=first_label_token_mapping,
-            candidate_labels=sample_candidate_labels,
+        logprob_labels = list(
+            get_closest_logprobs_labels(
+                generation_logprobs=model_output.scores,
+                first_label_token_mapping=first_label_token_mapping,
+                candidate_labels=sample_candidate_labels,
+            )
         )
-        if labels is not None:
-            return labels
-        elif dataset_config.task.requires_logprobs:
+        if all(label is not None for label in logprob_labels):
+            return [label for label in logprob_labels if label is not None]
+        if dataset_config.task.requires_logprobs:
             raise InvalidBenchmark(
                 "This task requires the model to output logprobs, and this model "
                 "does not seem to be able to do that. Skipping the evaluation."
@@ -172,6 +175,10 @@ def extract_labels_from_generation(
     new_predicted_labels: list[str] = list()
     num_predictions_being_very_off = 0
     for idx, predicted_label in enumerate(model_output.sequences):
+        if logprob_labels is not None and logprob_labels[idx] is not None:
+            new_predicted_labels.append(logprob_labels[idx])
+            continue
+
         # Reasoning models may place the final JSON object after their analysis. The
         # object is authoritative, while bare labels remain supported for compatibility.
         if (json_label := extract_classification_label(predicted_label)) is not None:
@@ -253,17 +260,126 @@ def extract_labels_from_generation(
     return new_predicted_labels
 
 
+def _get_closest_logprobs_label_for_sample(
+    sample_logprobs: c.Sequence[c.Sequence[tuple[str, float]]],
+    first_label_token_mapping: dict[str, str] | t.Literal[True],
+    sample_candidate_labels: c.Sequence[str],
+) -> str | None:
+    """Resolve the logprob label for a single sample without affecting other samples."""
+    for logprob_list in sample_logprobs:
+        generated_labels = [
+            clean_label_token(label, preserve_spaces=True)
+            for label, _ in logprob_list
+        ]
+        generated_labels = [label for label in generated_labels if label != ""]
+
+        # We want to use the first generated label which contains a unique candidate
+        # label, as the output label
+        for generated_label in generated_labels:
+            # Get the candidate labels. If we have a first label token mapping, we
+            # use it to get the candidate labels. Otherwise, we check if any of the
+            # labels start with the generated label.
+            if isinstance(first_label_token_mapping, dict):
+                if any(
+                    candidate_label not in first_label_token_mapping
+                    for candidate_label in sample_candidate_labels
+                ):
+                    raise InvalidBenchmark(
+                        "There is a label not present in the first label token "
+                        "mapping - this should never happen! Please report this "
+                        "issue to the EuroEval team at "
+                        "github.com/EuroEval/EuroEval/issues."
+                    )
+
+                candidate_output_labels = {
+                    candidate_label
+                    for candidate_label in sample_candidate_labels
+                    if generated_label == first_label_token_mapping[candidate_label]
+                }
+            else:
+                candidate_output_labels = {
+                    candidate_label
+                    for candidate_label in sample_candidate_labels
+                    if candidate_label.startswith(generated_label.strip())
+                }
+
+            # If we can uniquely determine the output label, return it.
+            if len(candidate_output_labels) == 1:
+                return candidate_output_labels.pop()
+
+            # If we have multiple candidate labels, we cannot uniquely determine the
+            # output label for this sample, so fall back to text matching for it.
+            elif len(candidate_output_labels) > 1:
+                log_once(
+                    "Multiple candidate labels found for the generated label "
+                    f"{generated_label!r}: {candidate_output_labels}. This means "
+                    "that using logprobs to extract the label is not reliable for "
+                    "this sample, and we will instead fall back to extracting the "
+                    "label using word edit distance.",
+                    level=logging.DEBUG,
+                )
+                return None
+
+            # If no candidate label is found, we first check if any of the labels
+            # start with the generated label. This could be the case if the labels
+            # in the first token mapping is inaccurate or incomplete, for instance
+            # if 'pos' is in the first label token mapping, but the model outputted
+            # 'posit'. If this is the case then we cannot trust the first label
+            # token mapping for this sample, and we fall back to text matching.
+            # Otherwise, the generated label is just bad, and we skip to the next
+            # generated label.
+            elif len(candidate_output_labels) == 0:
+                candidate_output_labels_starting_with_generated_label = [
+                    candidate_label
+                    for candidate_label in sample_candidate_labels
+                    if candidate_label.startswith(generated_label)
+                ]
+                if candidate_output_labels_starting_with_generated_label:
+                    log_once(
+                        f"No candidate label found for the generated label "
+                        f"{generated_label!r}, but there are candidate labels "
+                        f"starting with it: "
+                        f"{candidate_output_labels_starting_with_generated_label}. "
+                        "This means that the first label token mapping is not "
+                        "reliable for this sample, and we will instead fall back to "
+                        "extracting the label using word edit distance.",
+                        level=logging.DEBUG,
+                    )
+                    return None
+
+    if len(sample_logprobs) == 0:
+        log_once(
+            "The model outputted an empty string, so no candidate labels could "
+            "be determined. This means that using logprobs to extract the "
+            "label is not reliable for this sample, and we will instead fall back to "
+            "extracting the label using word edit distance.",
+            level=logging.DEBUG,
+        )
+    else:
+        log_once(
+            "No candidate label found for any of the generated labels, which "
+            "means that using logprobs to extract the label is not reliable for "
+            "this sample, and we will instead fall back to extracting the label "
+            "using word edit distance.",
+            level=logging.DEBUG,
+        )
+    return None
+
+
 def get_closest_logprobs_labels(
     generation_logprobs: c.Sequence[c.Sequence[c.Sequence[tuple[str, float]]]],
     first_label_token_mapping: dict[str, str] | t.Literal[True],
     candidate_labels: c.Sequence[c.Sequence[str]],
-) -> c.Sequence[str] | None:
-    """Get the labels with the highest predicted logprob value.
+) -> list[str | None]:
+    """Get the labels with the highest predicted logprob value per sample.
 
     In case a candidate label is split into multiple tokens, we only use the first
     token to compute the logprob value. E.g., if the candidate label "positive" is
     tokenised as ["pos", "itive"], we only use the logprob value of "pos" to
     represent the logprob value of the entire label.
+
+    Samples whose logprobs cannot uniquely resolve a candidate label return ``None``
+    at that position without discarding resolved labels for other samples.
 
     Args:
         generation_logprobs:
@@ -276,119 +392,19 @@ def get_closest_logprobs_labels(
             The candidate labels for each sample in the batch.
 
     Returns:
-        The predicted labels, or None if labels could not be extracted.
+        Per-sample predicted labels, with ``None`` for samples that require fallback.
 
     Raises:
         InvalidBenchmark:
-            If no candidate label can be found for any of the generated labels.
+            If a candidate label is missing from an explicit first-label token mapping.
     """
-    output_labels: list[str] = list()
-    for idx, sample in enumerate(generation_logprobs):
-        for logprob_list in sample:
-            generated_labels = [
-                clean_label_token(label, preserve_spaces=True)
-                for label, _ in logprob_list
-            ]
-            generated_labels = [label for label in generated_labels if label != ""]
-
-            # We want to use the first generated label which contains a unique candidate
-            # label, as the output label
-            output_label: str | None = None
-            for generated_label in generated_labels:
-                # Get the candidate labels. If we have a first label token mapping, we
-                # use it to get the candidate labels. Otherwise, we check if any of the
-                # labels start with the generated label.
-                if isinstance(first_label_token_mapping, dict):
-                    if any(
-                        candidate_label not in first_label_token_mapping
-                        for candidate_label in candidate_labels[idx]
-                    ):
-                        raise InvalidBenchmark(
-                            "There is a label not present in the first label token "
-                            "mapping - this should never happen! Please report this "
-                            "issue to the EuroEval team at "
-                            "github.com/EuroEval/EuroEval/issues."
-                        )
-
-                    candidate_output_labels = {
-                        candidate_label
-                        for candidate_label in candidate_labels[idx]
-                        if generated_label == first_label_token_mapping[candidate_label]
-                    }
-                else:
-                    candidate_output_labels = {
-                        candidate_label
-                        for candidate_label in candidate_labels[idx]
-                        if candidate_label.startswith(generated_label.strip())
-                    }
-
-                # If we can uniquely determine the output label, we break the loop.
-                if len(candidate_output_labels) == 1:
-                    output_label = candidate_output_labels.pop()
-                    break
-
-                # If we have multiple candidate labels, we cannot uniquely determine the
-                # output label, so we abandon extracting the labels using logprobs and
-                # fall back to using word edit distance.
-                elif len(candidate_output_labels) > 1:
-                    log_once(
-                        "Multiple candidate labels found for the generated label "
-                        f"{generated_label!r}: {candidate_output_labels}. This means "
-                        "that using logprobs to extract the labels is not reliable, "
-                        "and we will instead fall back to extracting the labels "
-                        "using word edit distance.",
-                        level=logging.DEBUG,
-                    )
-                    return None
-
-                # If no candidate label is found, we first check if any of the labels
-                # start with the generated label. This could be the case if the labels
-                # in the first token mapping is inaccurate or incomplete, for instance
-                # if 'pos' is in the first label token mapping, but the model outputted
-                # 'posit'. If this is the case then we cannot trust the first label
-                # token mapping, and we fall back to using word edit distance.
-                # Otherwise, the generated label is just bad, and we skip to the next
-                # generated label.
-                elif len(candidate_output_labels) == 0:
-                    candidate_output_labels_starting_with_generated_label = [
-                        candidate_label
-                        for candidate_label in candidate_labels[idx]
-                        if candidate_label.startswith(generated_label)
-                    ]
-                    if candidate_output_labels_starting_with_generated_label:
-                        log_once(
-                            f"No candidate label found for the generated label "
-                            f"{generated_label!r}, but there are candidate labels "
-                            f"starting with it: "
-                            f"{candidate_output_labels_starting_with_generated_label}. "
-                            "This means that the first label token mapping is not "
-                            "reliable, and we will instead fall back to extracting "
-                            "the labels using word edit distance.",
-                            level=logging.DEBUG,
-                        )
-                        return None
-
-            if output_label is not None:
-                output_labels.append(output_label)
-                break
-        else:
-            if len(sample) == 0:
-                log_once(
-                    "The model outputted an empty string, so no candidate labels could "
-                    "be determined. This means that using logprobs to extract the "
-                    "labels is not reliable, and we will instead fall back to "
-                    "extracting the labels using word edit distance.",
-                    level=logging.DEBUG,
-                )
-            else:
-                log_once(
-                    "No candidate label found for any of the generated labels, which "
-                    "means that using logprobs to extract the labels is not reliable, "
-                    "and we will instead fall back to extracting the labels using "
-                    "word edit distance.",
-                    level=logging.DEBUG,
-                )
-            return None
-
+    output_labels: list[str | None] = [
+        _get_closest_logprobs_label_for_sample(
+            sample_logprobs=sample,
+            first_label_token_mapping=first_label_token_mapping,
+            sample_candidate_labels=candidate_labels[idx],
+        )
+        for idx, sample in enumerate(generation_logprobs)
+    ]
     assert len(output_labels) == len(generation_logprobs)
     return output_labels
