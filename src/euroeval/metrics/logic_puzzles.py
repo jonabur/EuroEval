@@ -348,29 +348,29 @@ class CellWiseAccuracyMetric(LogicPuzzleMetric):
         Returns:
             The cell score as a float.
         """
-        # Sort the prediction and label by object keys to ensure consistent order
-        prediction = dict(sorted(prediction.items()))
-        label = dict(sorted(label.items()))
+        # Normalize keys and verify exact house-ID key set equality
+        norm_pred = {
+            str(k).strip().casefold(): {
+                str(attr).strip().casefold() for attr in v
+            }
+            for k, v in prediction.items()
+        }
+        norm_label = {
+            str(k).strip().casefold(): {
+                str(attr).strip().casefold() for attr in v
+            }
+            for k, v in label.items()
+        }
 
-        # Reject predictions with wrong key counts
-        if len(prediction) != len(label):
+        if set(norm_pred.keys()) != set(norm_label.keys()):
             return 0.0
 
-        if prediction == label:
-            return 1.0
-
-        # Compare each cell
+        # Compare each house strictly by key; reject overcomplete attribute rows
         n_correct_attributes: int = 0
-        for attributes_pred, attributes_label in zip(
-            prediction.values(), label.values()
-        ):
-            # strip whitespace (coerce to str to handle non-string attributes)
-            attributes_pred = {str(attr).strip().casefold() for attr in attributes_pred}
-            attributes_label = {
-                str(attr).strip().casefold() for attr in attributes_label
-            }
-
-            # Count the number of correct attributes
+        for key, attributes_label in norm_label.items():
+            attributes_pred = norm_pred[key]
+            if len(attributes_pred) > len(attributes_label):
+                continue
             n_correct_attributes += len(attributes_pred.intersection(attributes_label))
 
         cell_score = float(n_correct_attributes) / float(n_keys * n_elements_per_key)
@@ -408,27 +408,26 @@ class PuzzleLevelAccuracyMetric(LogicPuzzleMetric):
         Returns:
             The puzzle score as an integer (1 if correct, 0 otherwise).
         """
-        # Sort the prediction and label by object keys to ensure consistent order
-        prediction = dict(sorted(prediction.items()))
-        label = dict(sorted(label.items()))
+        # Normalize keys and verify exact house-ID key set equality
+        norm_pred = {
+            str(k).strip().casefold(): {
+                str(attr).strip().casefold() for attr in v
+            }
+            for k, v in prediction.items()
+        }
+        norm_label = {
+            str(k).strip().casefold(): {
+                str(attr).strip().casefold() for attr in v
+            }
+            for k, v in label.items()
+        }
 
-        # Reject predictions with wrong key counts
-        if len(prediction) != len(label):
+        if set(norm_pred.keys()) != set(norm_label.keys()):
             return 0
 
-        if prediction == label:
-            return 1
-
-        # Check if all rows are correct
-        for attributes_pred, attributes_label in zip(
-            prediction.values(), label.values()
-        ):
-            # strip whitespace (coerce to str to handle non-string attributes)
-            attributes_pred = {str(attr).strip().casefold() for attr in attributes_pred}
-            attributes_label = {
-                str(attr).strip().casefold() for attr in attributes_label
-            }
-            if attributes_pred != attributes_label:
+        # Check if all rows match under their exact house keys
+        for key, attributes_label in norm_label.items():
+            if norm_pred[key] != attributes_label:
                 return 0
 
         return 1

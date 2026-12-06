@@ -168,6 +168,21 @@ class TestCellWiseAccuracyMetric:
         label = {"object_1": ["Alice"], "object_2": ["Bob"]}
         assert self._call(prediction=pred, label=label) == 1.0
 
+    def test_overcomplete_attribute_lists_yield_zero(self) -> None:
+        """Listing extra attributes in every house cannot earn cell credit."""
+        pred = {
+            "object_1": ["Alice", "Bob", "Red", "Blue"],
+            "object_2": ["Alice", "Bob", "Red", "Blue"],
+        }
+        label = {"object_1": ["Alice", "Red"], "object_2": ["Bob", "Blue"]}
+        assert self._call(prediction=pred, label=label) == 0.0
+
+    def test_wrong_house_keys_yield_zero(self) -> None:
+        """Matching values under different house keys yields 0.0."""
+        pred = {"house_10": ["Alice", "Red"], "house_20": ["Bob", "Blue"]}
+        label = {"object_1": ["Alice", "Red"], "object_2": ["Bob", "Blue"]}
+        assert self._call(prediction=pred, label=label) == 0.0
+
 
 class TestPuzzleLevelAccuracyMetric:
     """Tests for `PuzzleLevelAccuracyMetric`."""
@@ -256,3 +271,9 @@ class TestPuzzleLevelAccuracyMetric:
         pred = {"object_1": ["  Alice  "], "object_2": [" Bob "]}
         label = {"object_1": ["Alice"], "object_2": ["Bob"]}
         assert self._call(prediction=pred, label=label) == 1.0
+
+    def test_wrong_house_keys_yield_zero(self) -> None:
+        """Matching values under wrong house keys yields 0.0."""
+        pred = {"house_10": ["Alice", "Red"], "house_20": ["Bob", "Blue"]}
+        label = {"object_1": ["Alice", "Red"], "object_2": ["Bob", "Blue"]}
+        assert self._call(prediction=pred, label=label) == 0.0
