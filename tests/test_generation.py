@@ -2,6 +2,7 @@
 
 import copy
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -202,3 +203,63 @@ def test_compute_final_scores_preserves_fallback_matching_failed_instances() -> 
     )
 
     assert [f["sample_index"] for f in result["failed_instances"]] == [0, 1]
+
+
+def test_generate_single_iteration_aligns_dataset_metadata_with_fresh_then_cached(
+    dataset_config: MagicMock, benchmark_config: MagicMock
+) -> None:
+    """Dataset metadata passed to compute_metrics matches fresh-then-cached order."""
+    dataset_config = copy.copy(dataset_config)
+    benchmark_config = copy.copy(benchmark_config)
+    dataset_config.prompt_label_mapping = {}
+    dataset_config.bootstrap_samples = True
+    benchmark_config.progress_bar = False
+    benchmark_config.use_bits_per_character = False
+    benchmark_config.debug = False
+
+    # Row 0 is cached, row 1 is fresh, row 2 is cached -> fresh-then-cached is [1, 0, 2]
+    ds = Dataset.from_dict(
+        {
+            "text": ["cached-a", "fresh-b", "cached-c"],
+            "label": ["la", "lb", "lc"],
+            "function": ["schema-a", "schema-b", "schema-c"],
+        }
+    )
+
+    model = MagicMock()
+    model.batching_preference = BatchingPreference.ALL_AT_ONCE
+    model.generate.side_effect = lambda inputs: GenerativeModelOutput(
+        sequences=[f"pred-{t}" for t in inputs["text"]]
+    )
+    model.extract_labels_from_generation.side_effect = (
+        lambda **kwargs: list(kwargs["model_output"].sequences)
+    )
+    captured = {}
+
+    def fake_compute_metrics(model_outputs_and_labels, dataset, benchmark_config):
+        captured["preds"] = list(model_outputs_and_labels[0])
+        captured["refs"] = list(model_outputs_and_labels[1])
+        captured["functions"] = list(dataset["function"])
+        return {"tool_calling_accuracy": 1.0}
+
+    model.compute_metrics.side_effect = fake_compute_metrics
+
+    cached_entries = {
+        "cached-a": SimpleNamespace(sequence="pred-cached-a", scores=None, bpc_score=None),
+        "cached-c": SimpleNamespace(sequence="pred-cached-c", scores=None, bpc_score=None),
+    }
+    cache = MagicMock()
+    cache.__contains__.side_effect = lambda key: key in cached_entries
+    cache.__getitem__.side_effect = lambda key: cached_entries[key]
+
+    generate_single_iteration(
+        dataset=ds,
+        model=model,
+        dataset_config=dataset_config,
+        benchmark_config=benchmark_config,
+        cache=cache,
+    )
+
+    assert captured["preds"] == ["pred-fresh-b", "pred-cached-a", "pred-cached-c"]
+    assert captured["refs"] == ["lb", "la", "lc"]
+    assert captured["functions"] == ["schema-b", "schema-a", "schema-c"]
