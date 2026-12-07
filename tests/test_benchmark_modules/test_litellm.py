@@ -2783,3 +2783,112 @@ def test_unknown_claude_variants_have_no_metadata(
     )
     assert config.release_date is None
     assert model.model_max_length == -1
+
+
+class TestBasePromptTrailingWhitespaceStripping:
+    """Tests that LiteLLMModel strips trailing whitespace on base prompts."""
+
+    def test_base_prompt_trailing_space_is_stripped_without_mutating_inputs(
+        self,
+        model_config: ModelConfig,
+        dataset_config: DatasetConfig,
+        benchmark_config: BenchmarkConfig,
+    ) -> None:
+        """Base completion prompts lose dangling trailing spaces before API calls."""
+        base_config = dataclasses.replace(
+            benchmark_config, generative_type=GenerativeType.BASE
+        )
+        model = object.__new__(LiteLLMModel)
+        model.model_config = model_config
+        model.dataset_config = dataset_config
+        model.benchmark_config = base_config
+        model.generation_kwargs = {"max_tokens": 16}
+        model.log_metadata = False
+        model.buffer = {"max_concurrent_calls": 4}
+        model._parameter_adjustments = set()
+        model._max_thinking_budget = None
+
+        seen_inputs: list[str] = []
+
+        async def fake_generate_async(model_id, inputs, max_concurrent_calls, **kwargs):
+            seen_inputs.extend(inputs)
+            return [
+                (
+                    idx,
+                    TextCompletionResponse(
+                        id=f"cmpl-{idx}",
+                        choices=[
+                            TextChoices(
+                                finish_reason="stop", index=0, text=" Tórshavn"
+                            )
+                        ],
+                        model=model_id,
+                    ),
+                )
+                for idx in range(len(inputs))
+            ], []
+
+        original_prompts = [
+            "Tekstur: X\nSpurningur: Y?\nStutt svar: ",
+            "   ",
+        ]
+        inputs = {"text": list(original_prompts)}
+
+        with patch.object(model, "_generate_async", side_effect=fake_generate_async):
+            output = model.generate(inputs)
+
+        assert seen_inputs == [
+            "Tekstur: X\nSpurningur: Y?\nStutt svar:",
+            "   ",
+        ]
+        # Original inputs list must remain unmodified so ModelCache keys align.
+        assert inputs["text"] == original_prompts
+        assert output.sequences == ["Tórshavn", "Tórshavn"]
+
+    def test_chat_messages_are_not_stripped(
+        self,
+        model_config: ModelConfig,
+        dataset_config: DatasetConfig,
+        benchmark_config: BenchmarkConfig,
+    ) -> None:
+        """Instruction-tuned chat messages pass through untouched."""
+        chat_config = dataclasses.replace(
+            benchmark_config, generative_type=GenerativeType.INSTRUCTION_TUNED
+        )
+        model = object.__new__(LiteLLMModel)
+        model.model_config = model_config
+        model.dataset_config = dataset_config
+        model.benchmark_config = chat_config
+        model.generation_kwargs = {"max_completion_tokens": 16}
+        model.log_metadata = False
+        model.buffer = {"max_concurrent_calls": 4}
+        model._parameter_adjustments = set()
+        model._max_thinking_budget = None
+
+        seen_inputs: list[t.Any] = []
+
+        async def fake_generate_async(model_id, inputs, max_concurrent_calls, **kwargs):
+            seen_inputs.extend(inputs)
+            return [
+                (
+                    0,
+                    ModelResponse(
+                        id="chat-0",
+                        choices=[
+                            Choices(
+                                finish_reason="stop",
+                                index=0,
+                                message={"role": "assistant", "content": "Tórshavn"},
+                            )
+                        ],
+                        model=model_id,
+                    ),
+                )
+            ], []
+
+        messages = [[{"role": "user", "content": "Answer: "}]]
+        with patch.object(model, "_generate_async", side_effect=fake_generate_async):
+            output = model.generate({"messages": messages})
+
+        assert seen_inputs == messages
+        assert output.sequences == ["Tórshavn"]
