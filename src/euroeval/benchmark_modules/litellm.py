@@ -1865,6 +1865,18 @@ class LiteLLMModel(BenchmarkModule):
                 prompts=[inp for inp in model_inputs if isinstance(inp, str)]
             )
 
+        # Strip trailing whitespace on base-model completion prompts to match
+        # VLLMModel._strip_prompts_if_needed(). A dangling trailing space (e.g.
+        # "Answer: ") forces space-merging tokenisers (SentencePiece `▁` and
+        # byte-level BPE `Ġ`) to emit a standalone space token, suppressing
+        # normal space-prefixed word continuations in favour of digits or empty
+        # outputs. Keep `inputs["text"]` unmodified so cache keys stay aligned.
+        if self.generative_type == GenerativeType.BASE:
+            model_inputs = [
+                inp.rstrip() if isinstance(inp, str) and inp.rstrip() else inp
+                for inp in model_inputs
+            ]
+
         all_responses: dict[int, "ModelResponse"] = {}
         inputs_to_run: c.Sequence[
             tuple[int, c.Sequence[litellm.AllMessageValues] | str]
