@@ -73,9 +73,14 @@ def _evaluate_function_toolcall_response(
     Returns:
         True: success, False: failure
     """
-    # try deserialize prediction
+    # try deserialize prediction (strip markdown code fences used by reasoning models)
     try:
-        pred_calls_dict = json.loads(pred_calls_str)
+        cleaned = pred_calls_str.strip()
+        if cleaned.startswith("```"):
+            lines = cleaned.splitlines()
+            if len(lines) >= 3 and lines[-1].strip() == "```":
+                cleaned = "\n".join(lines[1:-1]).strip()
+        pred_calls_dict = json.loads(cleaned)
         assert isinstance(pred_calls_dict, dict)
         assert "tool_calls" in pred_calls_dict
         pred_calls = pred_calls_dict["tool_calls"]
