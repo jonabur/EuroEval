@@ -19,7 +19,9 @@ MAX_CONTEXT_LENGTH = 8_192
 
 # We need to raise the amount of tokens generated for reasoning models, to give them
 # time to think
-REASONING_MAX_TOKENS = 8_192
+import os
+
+REASONING_MAX_TOKENS = int(os.environ.get("EUROEVAL_REASONING_MAX_TOKENS", 8_192))
 
 # The Hugging Face Hub pipeline tags used to classify models as generative
 GENERATIVE_PIPELINE_TAGS = [

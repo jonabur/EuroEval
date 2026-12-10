@@ -1973,6 +1973,8 @@ class LiteLLMModel(BenchmarkModule):
             A dictionary of generation kwargs configured for the model.
         """
         # Set core generation arguments
+        temp_env = os.environ.get("EUROEVAL_TEMPERATURE")
+        top_p_env = os.environ.get("EUROEVAL_TOP_P")
         generation_kwargs: dict[str, t.Any] = dict(
             max_completion_tokens=(
                 REASONING_MAX_TOKENS
@@ -1980,13 +1982,15 @@ class LiteLLMModel(BenchmarkModule):
                 else dataset_config.max_generated_tokens
             ),
             stop=(["\n\n"] if self.generative_type == GenerativeType.BASE else []),
-            temperature=0.0,
+            temperature=float(temp_env) if temp_env is not None else 0.0,
             seed=4242,
             api_key=self.benchmark_config.api_key,
             api_base=self.benchmark_config.api_base,
             api_version=self.benchmark_config.api_version,
             max_retries=3,
         )
+        if top_p_env is not None:
+            generation_kwargs["top_p"] = float(top_p_env)
 
         # Set up response_format for structured generation
         is_label_classification = dataset_config.task.task_group in {

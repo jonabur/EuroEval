@@ -246,11 +246,16 @@ class LogicPuzzleMetric(Metric):
         first_key = next(iter(label))
         n_elements_per_key = len(label[first_key])
 
-        # Convert each row to a set of values so the order within the row doesn't matter
+        # Convert each row to a set of values so the order within the row doesn't matter.
+        # Coerce elements to str so malformed nested lists/dicts in model JSON do not crash scoring.
         prediction_sets = {
-            obj: set(row_attributes) for obj, row_attributes in prediction.items()
+            obj: {str(attr).strip().casefold() for attr in row_attributes}
+            for obj, row_attributes in prediction.items()
         }
-        label_sets = {obj: set(row_attributes) for obj, row_attributes in label.items()}
+        label_sets = {
+            obj: {str(attr).strip().casefold() for attr in row_attributes}
+            for obj, row_attributes in label.items()
+        }
 
         return prediction_sets, label_sets, n_keys, n_elements_per_key
 
