@@ -348,30 +348,25 @@ class CellWiseAccuracyMetric(LogicPuzzleMetric):
         Returns:
             The cell score as a float.
         """
-        # Sort the prediction and label by object keys to ensure consistent order
-        prediction = dict(sorted(prediction.items()))
-        label = dict(sorted(label.items()))
-
-        # Reject predictions with wrong key counts
-        if len(prediction) != len(label):
+        # Reject predictions with wrong key counts or mismatched house keys
+        if set(prediction.keys()) != set(label.keys()):
             return 0.0
 
-        if prediction == label:
-            return 1.0
-
-        # Compare each cell
+        # Compare each cell by exact house key
         n_correct_attributes: int = 0
-        for attributes_pred, attributes_label in zip(
-            prediction.values(), label.values()
-        ):
-            # strip whitespace (coerce to str to handle non-string attributes)
-            attributes_pred = {str(attr).strip().casefold() for attr in attributes_pred}
+        for key, attributes_label_raw in label.items():
+            attributes_pred = {
+                str(attr).strip().casefold() for attr in prediction[key]
+            }
             attributes_label = {
-                str(attr).strip().casefold() for attr in attributes_label
+                str(attr).strip().casefold() for attr in attributes_label_raw
             }
 
-            # Count the number of correct attributes
-            n_correct_attributes += len(attributes_pred.intersection(attributes_label))
+            # Penalize overcomplete attribute sets so listing all attributes
+            # cannot inflate cell accuracy.
+            n_matches = len(attributes_pred.intersection(attributes_label))
+            n_excess = max(0, len(attributes_pred) - len(attributes_label))
+            n_correct_attributes += max(0, n_matches - n_excess)
 
         cell_score = float(n_correct_attributes) / float(n_keys * n_elements_per_key)
         return cell_score
@@ -408,25 +403,17 @@ class PuzzleLevelAccuracyMetric(LogicPuzzleMetric):
         Returns:
             The puzzle score as an integer (1 if correct, 0 otherwise).
         """
-        # Sort the prediction and label by object keys to ensure consistent order
-        prediction = dict(sorted(prediction.items()))
-        label = dict(sorted(label.items()))
-
-        # Reject predictions with wrong key counts
-        if len(prediction) != len(label):
+        # Reject predictions with wrong key counts or mismatched house keys
+        if set(prediction.keys()) != set(label.keys()):
             return 0
 
-        if prediction == label:
-            return 1
-
-        # Check if all rows are correct
-        for attributes_pred, attributes_label in zip(
-            prediction.values(), label.values()
-        ):
-            # strip whitespace (coerce to str to handle non-string attributes)
-            attributes_pred = {str(attr).strip().casefold() for attr in attributes_pred}
+        # Check if all rows are correct by exact house key
+        for key, attributes_label_raw in label.items():
+            attributes_pred = {
+                str(attr).strip().casefold() for attr in prediction[key]
+            }
             attributes_label = {
-                str(attr).strip().casefold() for attr in attributes_label
+                str(attr).strip().casefold() for attr in attributes_label_raw
             }
             if attributes_pred != attributes_label:
                 return 0

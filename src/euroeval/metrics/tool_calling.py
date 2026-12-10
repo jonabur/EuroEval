@@ -153,18 +153,32 @@ def _evaluate_function_toolcall_response(
             parameters.get("required", None) if isinstance(parameters, dict) else None
         )
 
+        # Reject unexpected / invented arguments not present in the reference schema.
+        for key in pred_args:
+            if key not in ref_args:
+                return False
+
         for key, values in ref_args.items():
-            # we only care about required arguments
-            if required_args and key not in required_args:
-                continue
+            is_required = key in (required_args or [])
             # BFCL lists "" among the expected values of an optional argument that
-            # may be left out
+            # may be left out.
             if key not in pred_args:
-                if "" in values and key not in (required_args or []):
+                if "" in values and not is_required:
+                    continue
+                if not is_required and required_args:
                     continue
                 return False
-            # every predicted argument should be in the list of expected values
-            if pred_args[key] not in values:
+            # Validate every supplied argument (both required and optional), using
+            # case-insensitive string comparison per official BFCL AST semantics.
+            pred_val = pred_args[key]
+            if isinstance(pred_val, str):
+                norm_pred = pred_val.strip().casefold()
+                norm_vals = [
+                    v.strip().casefold() if isinstance(v, str) else v for v in values
+                ]
+                if norm_pred not in norm_vals:
+                    return False
+            elif pred_val not in values:
                 return False
     return True
 

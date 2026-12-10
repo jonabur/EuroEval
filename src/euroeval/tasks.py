@@ -238,7 +238,12 @@ INSTRUCTION_FOLLOWING = Task(
     name="instruction-following",
     task_group=TaskGroup.TEXT_TO_TEXT,
     template_dict=EMPTY_TEMPLATES,
-    metrics=[m.instruction_accuracy],
+    metrics=[
+        m.instruction_accuracy,
+        m.prompt_strict_accuracy,
+        m.instruction_loose_accuracy,
+        m.prompt_loose_accuracy,
+    ],
     default_num_few_shot_examples=0,
     default_max_generated_tokens=2048,
     default_labels=None,
